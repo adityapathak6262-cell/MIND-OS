@@ -1,41 +1,31 @@
 # MIND-OS System Architecture
 
-## Current live flow
+## Application layout
 
 ```text
-Student answer + explanation + working
-                 |
-                 v
-      Active question's answer key
-       and mapped distractor options
-                 |
-       +---------+----------+
-       |                    |
-       v                    v
- Answer matches       Candidate signal or
- expected answer      unresolved response
-       |                    |
-       |                    v
-       |             Targeted follow-up
-       |                    |
-       |                    v
-       |              Bayesian update
-       |                    |
-       +----------+---------+
-                  v
-        Teacher review / next lesson
+React + Vite frontend
+        | same-origin API requests
+        v
+FastAPI backend (Python)
+        | SQL / JSONB
+        v
+PostgreSQL database
 ```
 
-The live route recognizes mapped options and a small set of explicit, question-scoped reasoning patterns. It does not infer a psychological trait. When no supported pattern matches, the response remains unresolved. Initial category probabilities stay uniform until follow-up evidence is submitted; the first response does not create calibrated confidence.
+React UI files stay unchanged in `frontend/src/`. Python API code is in `backend/`, curriculum and taxonomy content are JSON files in `backend/data/`, and PostgreSQL migrations/seeds are in `database/`.
 
-## Components
+## Request flow
 
-1. **Question bank**: curriculum-linked questions include answer keys, distractors, and follow-up probes.
-2. **Live response analysis**: `server.ts` checks the active question, answer, explanation, and submitted working. Candidate signals remain unverified.
-3. **Bayesian follow-up update**: a selected follow-up response updates the candidate distribution using the question's configured likelihood ratio. These ratios are authored inputs and still need empirical validation.
-4. **Teacher review**: teachers can inspect responses and record review decisions.
-5. **Intervention and reassessment**: concept-specific instructional activities and follow-up checks are served by separate engines.
+1. The question bank provides curriculum-linked items, answer keys, distractors, and follow-up probes.
+2. The Python API evaluates answers against the active question and stores sessions and reviews in PostgreSQL.
+3. A follow-up response updates the candidate distribution using the question's configured likelihood ratio. These ratios are authored inputs and still need empirical validation.
+4. Class checks, student attempts, and teacher decisions persist in PostgreSQL; the longitudinal policy evaluates stored attempts.
+5. Intervention content remains a static JSON catalog served by the backend.
 
 ## Experimental models and current limits
 
 TF-IDF Logistic Regression and Linear SVM code remain under `ml/` for offline experiments only; they are not called by the live answer route. Their checked-in scores are low, and reported sample counts conflict with the data-quality report. The live pattern rules cover only a small set of question concepts. Unsupported questions should remain unresolved rather than inherit a guess from a different topic.
+
+## Local development
+
+Run `npm --prefix frontend run dev:backend` and `npm --prefix frontend run dev` in separate terminals. Vite proxies API paths to the Python service. Configure PostgreSQL through `DATABASE_URL`; the backend applies versioned SQL migrations and idempotent seed data on startup.

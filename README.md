@@ -57,9 +57,10 @@ mindOS categorizes student errors into 5 foundational cognitive error dimensions
 ## 🛠️ Tech Stack
 
 - **Frontend**: React 19, TypeScript, Tailwind CSS, Lucide Icons, Vite
-- **Backend**: Node.js, Express REST API, TypeScript (`tsx`)
+- **Backend**: Python, FastAPI
+- **Database**: PostgreSQL for sessions, student progress, class checks, and longitudinal evidence
 - **Diagnostic Engine**: Bayesian belief updater, Distractor pattern matching, COGNIVAULT registry
-- **Data Persistence**: In-memory session store with exportable student progress transcripts
+- **Static curriculum data**: JSON served by the Python backend
 
 ---
 
@@ -67,7 +68,9 @@ mindOS categorizes student errors into 5 foundational cognitive error dimensions
 
 ### Prerequisites
 
-- **Node.js** (v18+ recommended)
+- **Python** (3.10+)
+- **PostgreSQL** (15+)
+- **Node.js** (v20+ recommended)
 - **npm** (v9+)
 
 ### Installation & Local Setup
@@ -78,18 +81,51 @@ mindOS categorizes student errors into 5 foundational cognitive error dimensions
    cd mindOS
    ```
 
-2. **Install dependencies**:
+2. **Create a PostgreSQL role and database** (replace the example password with your own):
    ```bash
-   npm install --legacy-peer-deps
+   psql -U postgres -c "CREATE ROLE mindos LOGIN PASSWORD 'replace-with-your-password';"
+   psql -U postgres -c "CREATE DATABASE mindos OWNER mindos;"
    ```
 
-3. **Start the local development server**:
+3. **Configure and install the backend**:
    ```bash
-   npm run dev
+   # Windows PowerShell
+   Copy-Item .env.example .env
+   # Edit .env and set the password in DATABASE_URL.
+   python -m venv .venv
+   .venv\Scripts\Activate.ps1
+   python -m pip install -r requirements.txt
    ```
 
-4. **Open in browser**:
-   Navigate to [`http://localhost:3000`](http://localhost:3000)
+4. **Install frontend dependencies**:
+   ```bash
+   npm --prefix frontend install --legacy-peer-deps
+   ```
+
+5. **Run the backend and frontend in separate terminals**:
+   ```bash
+   # Terminal 1: FastAPI backend (runs database migrations and demo seeds on startup)
+   npm --prefix frontend run dev:backend
+
+   # Terminal 2: React/Vite frontend
+   npm --prefix frontend run dev
+   ```
+
+6. **Open the app** at [`http://localhost:3000`](http://localhost:3000). Vite proxies API requests to FastAPI on port 8000.
+
+For production, build the React app with `npm --prefix frontend run build`, set `DATABASE_URL`, then run `npm --prefix frontend start`. FastAPI serves the built frontend when `dist/index.html` exists.
+
+The three components are `frontend/` (React/Vite), `backend/` (Python/FastAPI), and `database/` (PostgreSQL migrations and seeds). PostgreSQL is the source of truth for mutable application state. Configure `DATABASE_URL` in the untracked root `.env` file and never commit database credentials.
+
+### Tests
+
+Point `MIND_OS_TEST_DATABASE_URL` at a dedicated PostgreSQL test database before running the API tests:
+```powershell
+$env:MIND_OS_TEST_DATABASE_URL = "postgresql://mindos:your-password@localhost:5432/mindos_test"
+python -m unittest discover -s tests -v
+npm --prefix frontend run lint
+npm --prefix frontend run build
+```
 
 ---
 
