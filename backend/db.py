@@ -1,4 +1,5 @@
 import os
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -21,38 +22,49 @@ def create_pool() -> ConnectionPool:
 
 
 def execute_script(conn: Connection, script: str) -> None:
-    for statement in script.split(";"):
-        if statement.strip():
-            conn.execute(statement)
+    if script.strip():
+        conn.execute(script, prepare=False)
 
 
 def initialize_database(pool: ConnectionPool) -> None:
     migrations = DATABASE_DIR / "migrations"
     with pool.connection() as conn:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS schema_migrations (
-                filename TEXT PRIMARY KEY,
-                applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        with conn.transaction():
+            conn.execute("SELECT pg_advisory_xact_lock(%s)", (728451230,))
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    filename TEXT PRIMARY KEY,
+                    applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+                """
             )
-            """
-        )
-        for path in sorted(migrations.glob("*.sql")):
-            exists = conn.execute(
-                "SELECT 1 FROM schema_migrations WHERE filename = %s",
-                (path.name,),
-            ).fetchone()
-            if exists:
-                continue
-            with conn.transaction():
+            for path in sorted(migrations.glob("*.sql")):
+                exists = conn.execute(
+                    "SELECT 1 FROM schema_migrations WHERE filename = %s",
+                    (path.name,),
+                ).fetchone()
+                if exists:
+                    continue
                 execute_script(conn, path.read_text(encoding="utf-8"))
                 conn.execute(
                     "INSERT INTO schema_migrations (filename) VALUES (%s)",
                     (path.name,),
                 )
-        seed_path = DATABASE_DIR / "seed.sql"
-        with conn.transaction():
-            execute_script(conn, seed_path.read_text(encoding="utf-8"))
+
+
+def run_seed_once(conn: Connection, filename: str, seed: Callable[[Connection], None]) -> None:
+    with conn.transaction():
+        applied = conn.execute(
+            """
+            INSERT INTO schema_seeds (filename) VALUES (%s)
+            ON CONFLICT (filename) DO NOTHING
+            RETURNING filename
+            """,
+            (filename,),
+        ).fetchone()
+        if applied:
+            seed(conn)
 
 
 @contextmanager

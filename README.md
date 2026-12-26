@@ -104,7 +104,7 @@ mindOS categorizes student errors into 5 foundational cognitive error dimensions
 
 5. **Run the backend and frontend in separate terminals**:
    ```bash
-   # Terminal 1: FastAPI backend (runs database migrations and demo seeds on startup)
+   # Terminal 1: FastAPI backend (applies pending migrations and one-time demo seeds)
    npm --prefix frontend run dev:backend
 
    # Terminal 2: React/Vite frontend
@@ -115,7 +115,7 @@ mindOS categorizes student errors into 5 foundational cognitive error dimensions
 
 For production, build the React app with `npm --prefix frontend run build`, set `DATABASE_URL`, then run `npm --prefix frontend start`. FastAPI serves the built frontend when `dist/index.html` exists.
 
-The three components are `frontend/` (React/Vite), `backend/` (Python/FastAPI), and `database/` (PostgreSQL migrations and seeds). PostgreSQL is the source of truth for mutable application state. Configure `DATABASE_URL` in the untracked root `.env` file and never commit database credentials.
+The three components are `frontend/` (React/Vite), `backend/` (Python/FastAPI), and `database/` (PostgreSQL migrations and seeds). PostgreSQL is the source of truth for mutable application state. Core session, profile, class-check, submission, and attempt fields use relational columns, constraints, and indexes; JSONB retains flexible evidence and API details. Startup serializes migration checks with a PostgreSQL advisory lock, applies each SQL migration transactionally once, and records the Python demo seed once. Add a new numbered migration for schema changes and a new seed migration for later SQL demo-data changes. Configure `DATABASE_URL` in the untracked root `.env` file and never commit database credentials.
 
 ### Tests
 

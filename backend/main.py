@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
-from backend.db import ROOT, create_pool, get_connection, initialize_database
+from backend.db import ROOT, create_pool, get_connection, initialize_database, run_seed_once
 from backend.engines import (
     ACADEMIC_YEAR,
     CATEGORIES,
@@ -49,65 +49,167 @@ def _iso_db(value: datetime) -> str:
 
 
 def _get_session(conn: Connection, session_id: str) -> dict[str, Any] | None:
-    row = conn.execute("SELECT payload FROM diagnostic_sessions WHERE id = %s", (session_id,)).fetchone()
-    return row[0] if row else None
+    row = conn.execute(
+        """
+        SELECT payload, student_id, student_name, question_id, concept_id, created_at
+        FROM diagnostic_sessions WHERE id = %s
+        """,
+        (session_id,),
+    ).fetchone()
+    if not row:
+        return None
+    session = dict(row[0])
+    session.update(
+        student_id=row[1],
+        student_name=row[2],
+        question_id=row[3],
+        concept_id=row[4],
+        started_at=_iso_db(row[5]),
+    )
+    return session
 
 
 def _save_session(conn: Connection, session: dict[str, Any]) -> None:
     conn.execute(
         """
-        INSERT INTO diagnostic_sessions (id, student_id, payload, created_at)
-        VALUES (%s, %s, %s, %s)
-        ON CONFLICT (id) DO UPDATE SET payload = EXCLUDED.payload
+        INSERT INTO diagnostic_sessions (
+            id, student_id, student_name, question_id, concept_id, payload, created_at
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        ON CONFLICT (id) DO UPDATE SET
+            student_id = EXCLUDED.student_id,
+            student_name = EXCLUDED.student_name,
+            question_id = EXCLUDED.question_id,
+            concept_id = EXCLUDED.concept_id,
+            payload = EXCLUDED.payload
         """,
-        (session["id"], session["student_id"], Jsonb(session), session["started_at"]),
+        (
+            session["id"],
+            session["student_id"],
+            session["student_name"],
+            session["question_id"],
+            session["concept_id"],
+            Jsonb(session),
+            session["started_at"],
+        ),
     )
 
 
 def _get_profile(conn: Connection, student_id: str) -> dict[str, Any] | None:
     row = conn.execute(
-        "SELECT payload FROM student_profiles WHERE student_id = %s", (student_id,)
+        """
+        SELECT payload, name, class_level, target_subject, completed_sessions
+        FROM student_profiles WHERE student_id = %s
+        """,
+        (student_id,),
     ).fetchone()
-    return row[0] if row else None
+    if not row:
+        return None
+    profile = dict(row[0])
+    profile.update(
+        name=row[1],
+        class_level=row[2],
+        target_subject=row[3],
+        completed_sessions=row[4],
+    )
+    return profile
 
 
 def _save_profile(conn: Connection, student_id: str, profile: dict[str, Any]) -> None:
     conn.execute(
         """
-        INSERT INTO student_profiles (student_id, payload) VALUES (%s, %s)
-        ON CONFLICT (student_id) DO UPDATE SET payload = EXCLUDED.payload
+        INSERT INTO student_profiles (
+            student_id, name, class_level, target_subject, completed_sessions, payload
+        )
+        VALUES (%s, %s, %s, %s, %s, %s)
+        ON CONFLICT (student_id) DO UPDATE SET
+            name = EXCLUDED.name,
+            class_level = EXCLUDED.class_level,
+            target_subject = EXCLUDED.target_subject,
+            completed_sessions = EXCLUDED.completed_sessions,
+            payload = EXCLUDED.payload
         """,
-        (student_id, Jsonb(profile)),
+        (
+            student_id,
+            profile.get("name", "Student"),
+            profile.get("class_level", "Class 7"),
+            profile.get("target_subject", "Mathematics"),
+            profile.get("completed_sessions", 0),
+            Jsonb(profile),
+        ),
     )
 
 
 def _class_row(conn: Connection, check_id: str):
     return conn.execute(
-        "SELECT id, parent_check_id, question_id, is_reteach, created_at, payload FROM class_checks WHERE id = %s",
+        """
+        SELECT id, parent_check_id, question_id, is_reteach, created_at, payload,
+               code, title, class_level, subject, chapter, concept_id, status
+        FROM class_checks WHERE id = %s
+        """,
         (check_id,),
     ).fetchone()
 
 
 def _check_data(row) -> dict[str, Any]:
     check = dict(row[5])
+    check.update(
+        id=row[0],
+        question_id=row[2],
+        is_reteach=row[3],
+        code=row[6],
+        title=row[7],
+        class_level=row[8],
+        subject=row[9],
+        chapter=row[10],
+        concept_id=row[11],
+        status=row[12],
+    )
     check["created_at"] = _iso_db(row[4])
     if row[1]:
         check["parent_check_id"] = row[1]
+    else:
+        check.pop("parent_check_id", None)
     return check
 
 
 def _submissions(conn: Connection, check_id: str) -> list[dict[str, Any]]:
     rows = conn.execute(
         """
-        SELECT payload, submitted_at FROM class_submissions
+        SELECT payload, submitted_at, student_id, student_name, student_answer,
+               student_explanation, confidence, is_understood, teacher_reviewed, teacher_note
+        FROM class_submissions
         WHERE check_id = %s ORDER BY submitted_at, id
         """,
         (check_id,),
     ).fetchall()
     result = []
-    for payload, submitted_at in rows:
+    for (
+        payload,
+        submitted_at,
+        student_id,
+        student_name,
+        student_answer,
+        student_explanation,
+        confidence,
+        is_understood,
+        teacher_reviewed,
+        teacher_note,
+    ) in rows:
         submission = dict(payload)
-        submission["submitted_at"] = _iso_db(submitted_at)
+        submission.update(
+            student_id=student_id,
+            student_name=student_name,
+            student_answer=student_answer,
+            student_explanation=student_explanation,
+            confidence=float(confidence),
+            is_understood=is_understood,
+            submitted_at=_iso_db(submitted_at),
+        )
+        if teacher_reviewed or "teacher_reviewed" in submission:
+            submission["teacher_reviewed"] = teacher_reviewed
+        if teacher_note is not None or "teacher_note" in submission:
+            submission["teacher_note"] = teacher_note
         result.append(submission)
     return result
 
@@ -171,6 +273,11 @@ def _seed_initial_session(conn: Connection) -> None:
     _save_session(conn, session)
 
 
+def _seed_python_demo_data(conn: Connection) -> None:
+    seed_demo_evidence(conn)
+    _seed_initial_session(conn)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     pool = create_pool()
@@ -179,8 +286,7 @@ async def lifespan(app: FastAPI):
         initialize_database(pool)
         app.state.pool = pool
         with pool.connection() as conn:
-            seed_demo_evidence(conn)
-            _seed_initial_session(conn)
+            run_seed_once(conn, "python_demo_evidence_v1", _seed_python_demo_data)
         yield
     finally:
         pool.close()
@@ -574,7 +680,11 @@ def submit_teacher_review(body: dict[str, Any] = Body(...), conn: Connection = D
 @app.get("/class-checks")
 def get_class_checks(conn: Connection = Depends(get_connection)):
     rows = conn.execute(
-        "SELECT id, parent_check_id, question_id, is_reteach, created_at, payload FROM class_checks ORDER BY created_at"
+        """
+        SELECT id, parent_check_id, question_id, is_reteach, created_at, payload,
+               code, title, class_level, subject, chapter, concept_id, status
+        FROM class_checks ORDER BY created_at
+        """
     ).fetchall()
     return {"checks": [_check_response(conn, row) for row in rows]}
 
@@ -603,10 +713,25 @@ def create_class_check(body: dict[str, Any] = Body(...), conn: Connection = Depe
     }
     conn.execute(
         """
-        INSERT INTO class_checks (id, question_id, is_reteach, created_at, payload)
-        VALUES (%s, %s, FALSE, %s, %s)
+        INSERT INTO class_checks (
+            id, question_id, is_reteach, created_at, payload,
+            code, title, class_level, subject, chapter, concept_id, status
+        )
+        VALUES (%s, %s, FALSE, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """,
-        (check_id, question_id, created, Jsonb(check)),
+        (
+            check_id,
+            question_id,
+            created,
+            Jsonb(check),
+            check["code"],
+            check["title"],
+            check["class_level"],
+            check["subject"],
+            check["chapter"],
+            check["concept_id"],
+            check["status"],
+        ),
     )
     return {"check": {**check, "question": question_by_id(question_id), "submissions_count": 0, "total_roster_count": len(DEMO_ROSTER)}}
 
@@ -682,12 +807,38 @@ def submit_class_check(check_id: str, body: dict[str, Any] = Body(...), conn: Co
     }
     conn.execute(
         """
-        INSERT INTO class_submissions (id, check_id, student_id, submitted_at, payload)
-        VALUES (%s, %s, %s, %s, %s)
+        INSERT INTO class_submissions (
+            id, check_id, student_id, submitted_at, payload, student_name,
+            student_answer, student_explanation, confidence, is_understood,
+            teacher_reviewed, teacher_note
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT (check_id, student_id) DO UPDATE
-        SET id = EXCLUDED.id, submitted_at = EXCLUDED.submitted_at, payload = EXCLUDED.payload
+        SET id = EXCLUDED.id,
+            submitted_at = EXCLUDED.submitted_at,
+            payload = EXCLUDED.payload,
+            student_name = EXCLUDED.student_name,
+            student_answer = EXCLUDED.student_answer,
+            student_explanation = EXCLUDED.student_explanation,
+            confidence = EXCLUDED.confidence,
+            is_understood = EXCLUDED.is_understood,
+            teacher_reviewed = EXCLUDED.teacher_reviewed,
+            teacher_note = EXCLUDED.teacher_note
         """,
-        (submission_id, check_id, student_id, submitted_at, Jsonb(submission)),
+        (
+            submission_id,
+            check_id,
+            student_id,
+            submitted_at,
+            Jsonb(submission),
+            submission["student_name"],
+            submission["student_answer"],
+            submission["student_explanation"],
+            submission["confidence"],
+            submission["is_understood"],
+            submission.get("teacher_reviewed", False),
+            submission.get("teacher_note"),
+        ),
     )
     concept = next((item for item in CONCEPT_GRAPH if item["id"] == check["concept_id"]), {})
     record_student_attempt(
@@ -816,8 +967,29 @@ def review_class_check(check_id: str, body: dict[str, Any] = Body(...), conn: Co
     if "teacher_note" in body:
         submission["teacher_note"] = str(body["teacher_note"]).strip()
     conn.execute(
-        "UPDATE class_submissions SET payload = %s WHERE id = %s",
-        (Jsonb(submission), row[0]),
+        """
+        UPDATE class_submissions
+        SET payload = %s,
+            student_name = %s,
+            student_answer = %s,
+            student_explanation = %s,
+            confidence = %s,
+            is_understood = %s,
+            teacher_reviewed = %s,
+            teacher_note = %s
+        WHERE id = %s
+        """,
+        (
+            Jsonb(submission),
+            submission["student_name"],
+            submission["student_answer"],
+            submission["student_explanation"],
+            submission["confidence"],
+            submission["is_understood"],
+            submission["teacher_reviewed"],
+            submission.get("teacher_note"),
+            row[0],
+        ),
     )
     return {"success": True, "submission": submission}
 
@@ -849,11 +1021,27 @@ def create_reteach_check(check_id: str, conn: Connection = Depends(get_connectio
     }
     conn.execute(
         """
-        INSERT INTO class_checks (id, parent_check_id, question_id, is_reteach, created_at, payload)
-        VALUES (%s, %s, %s, TRUE, %s, %s)
+        INSERT INTO class_checks (
+            id, parent_check_id, question_id, is_reteach, created_at, payload,
+            code, title, class_level, subject, chapter, concept_id, status
+        )
+        VALUES (%s, %s, %s, TRUE, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT (id) DO NOTHING
         """,
-        (reteach_id, parent["id"], reassessment_id, created, Jsonb(reteach)),
+        (
+            reteach_id,
+            parent["id"],
+            reassessment_id,
+            created,
+            Jsonb(reteach),
+            reteach["code"],
+            reteach["title"],
+            reteach["class_level"],
+            reteach["subject"],
+            reteach["chapter"],
+            reteach["concept_id"],
+            reteach["status"],
+        ),
     )
     row = _class_row(conn, reteach_id)
     return {"reteach_check": _check_response(conn, row)}

@@ -366,8 +366,26 @@ def record_student_attempt(
         "contradicting_evidence": contradictory,
     }
     conn.execute(
-        "INSERT INTO student_attempts (id, student_id, concept_id, attempt_timestamp, payload) VALUES (%s, %s, %s, %s, %s)",
-        (record["id"], record["student_id"], record["concept_id"], record["attempt_timestamp"], Jsonb(record)),
+        """
+        INSERT INTO student_attempts (
+            id, student_id, student_name, check_id, concept_id, question_id,
+            attempt_type, question_type, is_understood, attempt_timestamp, payload
+        )
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        (
+            record["id"],
+            record["student_id"],
+            record["student_name"],
+            record["check_id"],
+            record["concept_id"],
+            record["question_id"],
+            record["attempt_type"],
+            record["question_type"],
+            record["is_understood"],
+            record["attempt_timestamp"],
+            Jsonb(record),
+        ),
     )
     return record
 
@@ -375,13 +393,28 @@ def record_student_attempt(
 def student_attempts(conn: Connection, student_id: str, concept_id: str) -> list[dict[str, Any]]:
     rows = conn.execute(
         """
-        SELECT payload FROM student_attempts
+        SELECT payload, student_name, check_id, question_id, attempt_type,
+               question_type, is_understood, attempt_timestamp
+        FROM student_attempts
         WHERE student_id = %s AND concept_id = %s
         ORDER BY attempt_timestamp, id
         """,
         (student_id, concept_id),
     ).fetchall()
-    return [row[0] for row in rows]
+    attempts = []
+    for row in rows:
+        attempt = dict(row[0])
+        attempt.update(
+            student_name=row[1],
+            check_id=row[2],
+            question_id=row[3],
+            attempt_type=row[4],
+            question_type=row[5],
+            is_understood=row[6],
+            attempt_timestamp=row[7].isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+        )
+        attempts.append(attempt)
+    return attempts
 
 
 def evaluate_student_evidence(
@@ -616,8 +649,26 @@ def record_teacher_review(
             "contradicting_evidence": [],
         }
         conn.execute(
-            "INSERT INTO student_attempts (id, student_id, concept_id, attempt_timestamp, payload) VALUES (%s, %s, %s, %s, %s)",
-            (placeholder["id"], student_id, concept_id, placeholder["attempt_timestamp"], Jsonb(placeholder)),
+            """
+            INSERT INTO student_attempts (
+                id, student_id, student_name, check_id, concept_id, question_id,
+                attempt_type, question_type, is_understood, attempt_timestamp, payload
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+            (
+                placeholder["id"],
+                student_id,
+                placeholder["student_name"],
+                placeholder["check_id"],
+                concept_id,
+                placeholder["question_id"],
+                placeholder["attempt_type"],
+                placeholder["question_type"],
+                placeholder["is_understood"],
+                placeholder["attempt_timestamp"],
+                Jsonb(placeholder),
+            ),
         )
         attempts.append(placeholder)
     latest = attempts[-1]

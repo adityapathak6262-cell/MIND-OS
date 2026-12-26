@@ -7,7 +7,9 @@ if TEST_DATABASE_URL:
     os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 
 from fastapi.testclient import TestClient
+from psycopg.errors import ForeignKeyViolation
 
+from backend.db import execute_script, initialize_database, run_seed_once
 from backend.main import app
 
 
@@ -151,8 +153,12 @@ class TestBackendApi(unittest.TestCase):
 
     def test_class_check_review_reteach_and_comparison(self):
         check = self.client.get("/class-checks/CHK-DEMO-01").json()["check"]
+        self.assertNotIn("parent_check_id", check)
         roster = self.client.get("/class-checks/CHK-DEMO-01/roster").json()["roster"]
         self.assertTrue(next(student for student in roster if student["id"] == "STD-101")["has_submitted"])
+        submissions = self.client.get("/class-checks/CHK-DEMO-01/results").json()["results"]["student_submissions"]
+        unreviewed = next(item for item in submissions if item["id"] == "SUB-02")
+        self.assertNotIn("teacher_reviewed", unreviewed)
         reviewed = self.client.post(
             "/class-checks/CHK-DEMO-01/review",
             json={"submission_id": "SUB-01", "teacher_note": "Reviewed."},
@@ -192,6 +198,96 @@ class TestBackendApi(unittest.TestCase):
             progress = restarted.get(f"/students/{student_id}/progress").json()
         self.assertEqual(progress["recent_sessions"][0]["id"], session_id)
 
+    def test_sql_scripts_handle_semicolons_in_literals_and_comments(self):
+        with app.state.pool.connection() as conn:
+            with conn.transaction():
+                execute_script(
+                    conn,
+                    """
+                    CREATE TEMP TABLE script_probe (value TEXT) ON COMMIT DROP;
+                    INSERT INTO script_probe VALUES ('left;right');
+                    -- This semicolon is part of a comment; it is not a statement boundary.
+                    """,
+                )
+                self.assertEqual(
+                    conn.execute("SELECT value FROM script_probe").fetchone()[0],
+                    "left;right",
+                )
+
+    def test_migrations_and_demo_seeds_are_applied_once(self):
+        initialize_database(app.state.pool)
+        with app.state.pool.connection() as conn:
+            migration_files = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT filename FROM schema_migrations"
+                ).fetchall()
+            }
+            self.assertTrue(
+                {
+                    "001_initial.sql",
+                    "002_normalize_core_entities.sql",
+                    "003_demo_seed.sql",
+                }.issubset(migration_files)
+            )
+            seed_count = conn.execute(
+                "SELECT COUNT(*) FROM student_attempts WHERE id LIKE 'DEMO-ATT-%'"
+            ).fetchone()[0]
+            self.assertEqual(seed_count, 7)
+
+            calls = []
+            seed_name = f"test_seed_{uuid.uuid4().hex}"
+            run_seed_once(conn, seed_name, lambda _connection: calls.append("applied"))
+            run_seed_once(conn, seed_name, lambda _connection: calls.append("applied"))
+            self.assertEqual(calls, ["applied"])
+            conn.execute("DELETE FROM schema_seeds WHERE filename = %s", (seed_name,))
+
+        with TestClient(app):
+            with app.state.pool.connection() as conn:
+                seed_count = conn.execute(
+                    "SELECT COUNT(*) FROM student_attempts WHERE id LIKE 'DEMO-ATT-%'"
+                ).fetchone()[0]
+                self.assertEqual(seed_count, 7)
+
+    def test_relational_columns_and_constraints_are_active(self):
+        with app.state.pool.connection() as conn:
+            columns = {
+                row[0]
+                for row in conn.execute(
+                    """
+                    SELECT column_name
+                    FROM information_schema.columns
+                    WHERE table_schema = current_schema()
+                      AND table_name = 'class_checks'
+                      AND is_nullable = 'NO'
+                    """
+                ).fetchall()
+            }
+            self.assertTrue({"title", "concept_id", "class_level", "status"}.issubset(columns))
+            demo_check = conn.execute(
+                """
+                SELECT title, concept_id, class_level
+                FROM class_checks WHERE id = 'CHK-DEMO-01'
+                """
+            ).fetchone()
+            self.assertEqual(demo_check[0], "Exit Ticket: Adding Unlike Fractions (1/2 + 1/3)")
+            self.assertEqual(demo_check[1], "MATH-FRAC-ADD-DIFF-DENOM")
+            self.assertEqual(demo_check[2], "Class 7")
+            with self.assertRaises(ForeignKeyViolation):
+                with conn.transaction():
+                    conn.execute(
+                        """
+                        INSERT INTO class_submissions (
+                            id, check_id, student_id, submitted_at, payload,
+                            student_name, student_answer, student_explanation,
+                            confidence, is_understood
+                        )
+                        VALUES (
+                            'FK-TEST', 'MISSING-CHECK', 'MISSING-STUDENT', NOW(),
+                            '{}'::jsonb, 'Student', 'answer', '', 3, FALSE
+                        )
+                        """
+                    )
 
 if __name__ == "__main__":
     unittest.main()

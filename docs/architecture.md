@@ -14,6 +14,8 @@ PostgreSQL database
 
 React UI files stay unchanged in `frontend/src/`. Python API code is in `backend/`, curriculum and taxonomy content are JSON files in `backend/data/`, and PostgreSQL migrations/seeds are in `database/`.
 
+PostgreSQL stores queryable identity, workflow, and status fields in relational columns with foreign keys and indexes. JSONB is retained for flexible diagnostic/evidence details and API payloads. Versioned migrations and SQL seed data run once in transactions; startup acquires a PostgreSQL advisory lock so concurrent app instances do not race migration application.
+
 ## Request flow
 
 1. The question bank provides curriculum-linked items, answer keys, distractors, and follow-up probes.
@@ -28,4 +30,4 @@ TF-IDF Logistic Regression and Linear SVM code remain under `ml/` for offline ex
 
 ## Local development
 
-Run `npm --prefix frontend run dev:backend` and `npm --prefix frontend run dev` in separate terminals. Vite proxies API paths to the Python service. Configure PostgreSQL through `DATABASE_URL`; the backend applies versioned SQL migrations and idempotent seed data on startup.
+Run `npm --prefix frontend run dev:backend` and `npm --prefix frontend run dev` in separate terminals. Vite proxies API paths to the Python service. Configure PostgreSQL through `DATABASE_URL`; the backend applies pending versioned SQL migrations and one-time seed data on startup.
