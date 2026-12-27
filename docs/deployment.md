@@ -37,7 +37,3 @@ docker compose exec -T db sh -c \
 The restore example is destructive to objects in the selected target database. Never point it at production unless performing an explicitly planned recovery with a verified backup and recovery procedure.
 
 The application provides tenant-authorized student export and deletion endpoints. API deletion removes the student's live profile, sessions, attempts, and class submissions but does not remove audit events or copies in backups. There is no scheduled retention worker; operators must define and implement retention, backup expiry, and deletion-from-backup procedures for their deployment. `DELETE /api/privacy/student/{student_id}` is immediate and irreversible for live records.
-
-## Skill/API package
-
-See `skill/SKILL.md` and `skill/manifest.json` for capabilities, key setup, limits, data handling, and model limitations. These files describe a pricing-neutral HTTP integration; they do not claim approval by or compatibility with an unspecified marketplace.

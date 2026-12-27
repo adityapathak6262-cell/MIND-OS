@@ -135,7 +135,7 @@ The API includes `GET /api/privacy/student/{student_id}/export` and `DELETE /api
 
 This repository does not itself provide a compliance certification, privacy impact assessment, legal review, browser authentication, or a data-processing agreement. TLS must be terminated at a trusted HTTPS proxy/load balancer; database encryption at rest and backup encryption depend on the selected hosting provider. Audit events are written for authenticated API activity. Do not submit real student data until your organization has completed its required privacy, security, consent, and legal reviews.
 
-See `docs/deployment.md` for container operation, backups, restore, CI, and smoke checks. `skill/SKILL.md` documents the API integration package and makes no claim about a third-party marketplace upload format.
+See `docs/deployment.md` for container operation, backups, restore, CI, and smoke checks.
 
 ### Tests
 
