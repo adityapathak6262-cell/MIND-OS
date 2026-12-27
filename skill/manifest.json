@@ -1,0 +1,33 @@
+{
+  "name": "mindos-learning-diagnostics",
+  "version": "0.1.0",
+  "description": "Tenant-scoped API for exploring rule-based educational diagnostic workflows.",
+  "entrypoint": "SKILL.md",
+  "pricing": {
+    "model": "pricing-neutral",
+    "limits": "No commercial rate or quota is imposed by this package; operators configure deployment limits."
+  },
+  "api": {
+    "baseUrl": "https://your-mindos-host",
+    "authentication": "X-API-Key service credential",
+    "requiredConfiguration": [
+      "API base URL",
+      "Tenant-scoped API key",
+      "Role and student identity where applicable"
+    ]
+  },
+  "capabilities": [
+    "Curriculum and question catalog lookup",
+    "Diagnostic session start and answer submission",
+    "Follow-up evidence and intervention retrieval",
+    "Student progress and evidence workflows",
+    "Teacher class-check and review workflows",
+    "Tenant-authorized student data export and deletion"
+  ],
+  "disclosures": [
+    "Live diagnostic rules cover selected concepts only.",
+    "Bayesian likelihood ratios are authored inputs and are not independently calibrated.",
+    "This prototype is not certified for FERPA, DPDP, COPPA, or other legal compliance.",
+    "Production browser login is not included; API keys are for trusted service integrations."
+  ]
+}

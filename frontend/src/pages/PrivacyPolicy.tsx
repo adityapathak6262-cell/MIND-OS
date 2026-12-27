@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowLeft, Shield, Lock, Eye, FileText, Database, UserCheck, AlertCircle } from 'lucide-react';
+import { ArrowLeft, Shield, Lock, Eye, FileText, Database, AlertCircle } from 'lucide-react';
 import { PageId } from '../components/Header';
 
 interface PrivacyPolicyProps {
@@ -26,12 +26,11 @@ export const PrivacyPolicy: React.FC<PrivacyPolicyProps> = ({ onNavigate }) => {
             MIND-OS Privacy Policy
           </h1>
           <p className="text-sm text-neutral-500">
-            Last Updated: October 11, 2026 · Compliant with DPDP Act, FERPA & COPPA Educational Data Standards
+            Prototype information · Last Updated: December 27, 2026
           </p>
           <p className="text-base text-neutral-600 leading-relaxed">
-            MIND-OS is an evidence-based cognitive learning diagnostics platform built strictly for classroom feedback. 
-            We believe that instructional data belongs to students and teachers, and we design every diagnostic model 
-            with privacy-by-design safeguards.
+            MIND-OS is an educational software prototype. It is not certified as compliant with FERPA, DPDP, COPPA, or other privacy laws.
+            Do not enter real student information until your organization has reviewed the deployment, privacy terms, consent, and security controls.
           </p>
         </div>
       </div>
@@ -42,9 +41,9 @@ export const PrivacyPolicy: React.FC<PrivacyPolicyProps> = ({ onNavigate }) => {
           <div className="w-10 h-10 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center">
             <Lock size={20} />
           </div>
-          <h2 className="text-base font-bold text-neutral-900">No Advertising or Sale of Data</h2>
+          <h2 className="text-base font-bold text-neutral-900">Avoid Real Student Data</h2>
           <p className="text-xs text-neutral-600 leading-relaxed">
-            We never sell, monetize, or broker student response records or teacher diagnostics to third-party ad networks.
+          The prototype stores responses and educator notes in PostgreSQL. Operators are responsible for access, hosting, backups, and retention.
           </p>
         </div>
 
@@ -52,19 +51,19 @@ export const PrivacyPolicy: React.FC<PrivacyPolicyProps> = ({ onNavigate }) => {
           <div className="w-10 h-10 rounded-lg bg-blue-50 text-blue-700 flex items-center justify-center">
             <Eye size={20} />
           </div>
-          <h2 className="text-base font-bold text-neutral-900">Instructional Purpose Only</h2>
+          <h2 className="text-base font-bold text-neutral-900">Exploratory Signals</h2>
           <p className="text-xs text-neutral-600 leading-relaxed">
-            All gathered data (math answers, step-by-step reasoning) is used strictly to identify learning gaps and suggest teaching moves.
+            The live engine uses rules for selected concepts and authored Bayesian updates. It is not independently validated or calibrated.
           </p>
         </div>
 
         <div className="bg-white p-6 rounded-xl border border-neutral-200 space-y-2.5">
           <div className="w-10 h-10 rounded-lg bg-purple-50 text-purple-700 flex items-center justify-center">
-            <UserCheck size={20} />
+            <Shield size={20} />
           </div>
-          <h2 className="text-base font-bold text-neutral-900">Teacher & School Ownership</h2>
+          <h2 className="text-base font-bold text-neutral-900">Tenant-Scoped API</h2>
           <p className="text-xs text-neutral-600 leading-relaxed">
-            Institutions and teachers retain full ownership over classroom rosters, diagnostic assessments, and exportable records.
+            Production API requests use configured API keys and PostgreSQL row-level tenant isolation. The browser UI does not have production login.
           </p>
         </div>
       </div>
@@ -79,13 +78,13 @@ export const PrivacyPolicy: React.FC<PrivacyPolicyProps> = ({ onNavigate }) => {
             1. Information We Collect
           </h2>
           <p>
-            When utilizing MIND-OS, we collect minimal operational information required to conduct learning checks:
+            When the prototype is used, the application may store:
           </p>
           <ul className="list-disc pl-5 space-y-1.5 text-neutral-600">
             <li><strong>Classroom Response Data:</strong> Student answers to diagnostic questions, multiple-choice selections, and typed or step-by-step reasoning explanations.</li>
-            <li><strong>Session Telemetry:</strong> Confidence self-assessments (e.g., 1–5 scale), hint requests, and verification question outcomes.</li>
-            <li><strong>Teacher Inputs:</strong> Teacher review annotations, verified gap confirmations, and assigned class check IDs.</li>
-            <li><strong>Technical Diagnostics:</strong> Anonymized browser agent types and application load performance indicators to ensure uptime.</li>
+            <li><strong>Session Data:</strong> Student identifiers and names supplied by the caller, answers, explanations, steps, confidence values, and follow-up responses.</li>
+            <li><strong>Educator Data:</strong> Class checks, submissions, and teacher review notes.</li>
+            <li><strong>Audit Data:</strong> Authenticated API key names, roles, tenant IDs, request methods, paths, status codes, and timestamps.</li>
           </ul>
         </div>
 
@@ -96,12 +95,12 @@ export const PrivacyPolicy: React.FC<PrivacyPolicyProps> = ({ onNavigate }) => {
             2. How We Use Diagnostic Signals
           </h2>
           <p>
-            Our Bayesian diagnostic inference engine evaluates responses against the 50 COGNIVAULT pattern hypotheses. In accordance with educational safety standards:
+            The live implementation applies deterministic rules to selected question concepts and updates candidate probabilities using authored likelihood ratios. The 50-entry taxonomy is a reference catalog, not a claim of complete detection or empirical validation:
           </p>
           <ul className="list-disc pl-5 space-y-1.5 text-neutral-600">
-            <li>Signals are treated as provisional instructional hypotheses, never as permanent behavioral psychological labels or tracking profiles.</li>
-            <li>No automated high-stakes grading or punitive consequences are determined autonomously by AI without teacher oversight.</li>
-            <li>Student models are isolated per classroom workspace and not pooled for public LLM training without institutional consent.</li>
+            <li>Outputs are exploratory instructional signals and should not be treated as validated measures, diagnoses, grades, or student traits.</li>
+            <li>The system does not implement a trained live AI model or autonomous high-stakes decision process.</li>
+            <li>Operators must review the rules, authored probabilities, and intended use before using the prototype with learners.</li>
           </ul>
         </div>
 
@@ -112,7 +111,7 @@ export const PrivacyPolicy: React.FC<PrivacyPolicyProps> = ({ onNavigate }) => {
             3. Data Storage & Encryption
           </h2>
           <p>
-            All data in transit is encrypted using industry-standard TLS 1.3 cryptographic protocols. Data at rest is encrypted using AES-256 standards. Access to teacher workspaces and student records is gated through role-based access control (RBAC).
+            PostgreSQL row-level security scopes records by tenant. Production API access uses environment-configured service keys with student, teacher, and admin roles. API keys are not a browser login system. TLS must be configured at the deployment proxy, and database/backup encryption at rest depends on the operator's hosting provider; this repository does not configure or verify either.
           </p>
         </div>
 
@@ -123,7 +122,7 @@ export const PrivacyPolicy: React.FC<PrivacyPolicyProps> = ({ onNavigate }) => {
             4. Data Retention & Right to Deletion
           </h2>
           <p>
-            Schools and students maintain the full right to export classroom records or request permanent deletion of student session data at any time. Upon contract completion or institutional request, all associated classroom check transcripts are purged within 30 days.
+            Authorized API callers can export a student's profile, sessions, attempts, and class submissions with <code>GET /api/privacy/student/{'{'}student_id{'}'}/export</code>, or delete those records with <code>DELETE /api/privacy/student/{'{'}student_id{'}'}</code>. Deletion does not erase backups or audit records and is not a legal-rights determination. Configure backups and retention with your hosting provider; no automatic retention period or 30-day purge is configured by default.
           </p>
         </div>
 
@@ -134,12 +133,10 @@ export const PrivacyPolicy: React.FC<PrivacyPolicyProps> = ({ onNavigate }) => {
             5. Contact Privacy Office
           </h2>
           <p>
-            For questions regarding this privacy policy, institutional data processing agreements, or student privacy compliance, contact our team:
+            This software prototype has no staffed privacy office or support contact configured. Operators must provide their own support and privacy contact before distributing a deployment.
           </p>
           <div className="mt-3 p-4 rounded-xl bg-neutral-50 border border-neutral-200 text-xs font-mono text-neutral-800">
-            MIND-OS Educational Data Protection Office<br />
-            Email: privacy@mind-os.internal<br />
-            Subject: Student Privacy Compliance Inquiry
+            No product privacy contact is configured.
           </div>
         </div>
       </div>

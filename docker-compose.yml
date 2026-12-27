@@ -1,0 +1,57 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: postgres
+      MINDOS_DB_USER: ${MINDOS_DB_USER:-mindos_app}
+      MINDOS_DB_PASSWORD: ${MINDOS_DB_PASSWORD:?Set MINDOS_DB_PASSWORD in .env}
+      MINDOS_DB_NAME: ${MINDOS_DB_NAME:-mindos}
+    volumes:
+      - mindos-postgres:/var/lib/postgresql/data
+      - ./database/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      APP_MODE: production
+      DATABASE_URL: postgresql://${MINDOS_DB_USER:-mindos_app}:${MINDOS_DB_PASSWORD:?Set MINDOS_DB_PASSWORD in .env}@db:5432/${MINDOS_DB_NAME:-mindos}
+      API_KEYS_JSON: ${API_KEYS_JSON:?Set API_KEYS_JSON in .env}
+      CORS_ORIGINS: ${CORS_ORIGINS:?Set CORS_ORIGINS in .env}
+      MAX_REQUEST_BYTES: ${MAX_REQUEST_BYTES:-32768}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-120}
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1,::1}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${PORT:-8000}:8000"
+    read_only: true
+    tmpfs:
+      - /tmp
+    init: true
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
+volumes:
+  mindos-postgres:

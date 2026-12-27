@@ -1,6 +1,7 @@
 import os
 import unittest
 import uuid
+from contextlib import contextmanager
 
 TEST_DATABASE_URL = os.getenv("MIND_OS_TEST_DATABASE_URL")
 if TEST_DATABASE_URL:
@@ -11,6 +12,14 @@ from psycopg.errors import ForeignKeyViolation
 
 from backend.db import execute_script, initialize_database, run_seed_once
 from backend.main import app
+
+
+@contextmanager
+def demo_connection():
+    with app.state.pool.connection() as conn:
+        with conn.transaction():
+            conn.execute("SELECT set_config('app.tenant_id', 'demo', TRUE)")
+            yield conn
 
 
 @unittest.skipUnless(TEST_DATABASE_URL, "Set MIND_OS_TEST_DATABASE_URL to an isolated PostgreSQL test database.")
@@ -142,6 +151,11 @@ class TestBackendApi(unittest.TestCase):
         ).json()["check"]
         url = f"/class-checks/{check['id']}/submit"
         common = {"student_id": student_id, "student_name": "Test Student"}
+        invalid = self.client.post(
+            url,
+            json={**common, "student_answer": "2/5", "student_explanation": []},
+        )
+        self.assertEqual(invalid.status_code, 422)
         first = self.client.post(url, json={**common, "student_answer": "2/5"})
         self.assertEqual(first.status_code, 200)
         second = self.client.post(url, json={**common, "student_answer": "5/6"})
@@ -199,7 +213,7 @@ class TestBackendApi(unittest.TestCase):
         self.assertEqual(progress["recent_sessions"][0]["id"], session_id)
 
     def test_sql_scripts_handle_semicolons_in_literals_and_comments(self):
-        with app.state.pool.connection() as conn:
+        with demo_connection() as conn:
             with conn.transaction():
                 execute_script(
                     conn,
@@ -216,7 +230,7 @@ class TestBackendApi(unittest.TestCase):
 
     def test_migrations_and_demo_seeds_are_applied_once(self):
         initialize_database(app.state.pool)
-        with app.state.pool.connection() as conn:
+        with demo_connection() as conn:
             migration_files = {
                 row[0]
                 for row in conn.execute(
@@ -227,9 +241,16 @@ class TestBackendApi(unittest.TestCase):
                 {
                     "001_initial.sql",
                     "002_normalize_core_entities.sql",
-                    "003_demo_seed.sql",
+                    "004_tenant_security.sql",
                 }.issubset(migration_files)
             )
+            seed_files = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT filename FROM schema_seeds"
+                ).fetchall()
+            }
+            self.assertTrue({"demo_sql_v1", "python_demo_evidence_v1"}.issubset(seed_files))
             seed_count = conn.execute(
                 "SELECT COUNT(*) FROM student_attempts WHERE id LIKE 'DEMO-ATT-%'"
             ).fetchone()[0]
@@ -243,14 +264,14 @@ class TestBackendApi(unittest.TestCase):
             conn.execute("DELETE FROM schema_seeds WHERE filename = %s", (seed_name,))
 
         with TestClient(app):
-            with app.state.pool.connection() as conn:
+            with demo_connection() as conn:
                 seed_count = conn.execute(
                     "SELECT COUNT(*) FROM student_attempts WHERE id LIKE 'DEMO-ATT-%'"
                 ).fetchone()[0]
                 self.assertEqual(seed_count, 7)
 
     def test_relational_columns_and_constraints_are_active(self):
-        with app.state.pool.connection() as conn:
+        with demo_connection() as conn:
             columns = {
                 row[0]
                 for row in conn.execute(
@@ -278,12 +299,12 @@ class TestBackendApi(unittest.TestCase):
                     conn.execute(
                         """
                         INSERT INTO class_submissions (
-                            id, check_id, student_id, submitted_at, payload,
+                            id, tenant_id, check_id, student_id, submitted_at, payload,
                             student_name, student_answer, student_explanation,
                             confidence, is_understood
                         )
                         VALUES (
-                            'FK-TEST', 'MISSING-CHECK', 'MISSING-STUDENT', NOW(),
+                            'FK-TEST', 'demo', 'MISSING-CHECK', 'MISSING-STUDENT', NOW(),
                             '{}'::jsonb, 'Student', 'answer', '', 3, FALSE
                         )
                         """

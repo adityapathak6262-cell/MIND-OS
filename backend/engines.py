@@ -368,10 +368,10 @@ def record_student_attempt(
     conn.execute(
         """
         INSERT INTO student_attempts (
-            id, student_id, student_name, check_id, concept_id, question_id,
+            id, tenant_id, student_id, student_name, check_id, concept_id, question_id,
             attempt_type, question_type, is_understood, attempt_timestamp, payload
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, current_setting('app.tenant_id'), %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """,
         (
             record["id"],
@@ -651,10 +651,10 @@ def record_teacher_review(
         conn.execute(
             """
             INSERT INTO student_attempts (
-                id, student_id, student_name, check_id, concept_id, question_id,
+                id, tenant_id, student_id, student_name, check_id, concept_id, question_id,
                 attempt_type, question_type, is_understood, attempt_timestamp, payload
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, current_setting('app.tenant_id'), %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
             (
                 placeholder["id"],

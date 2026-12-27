@@ -9,6 +9,8 @@ from fastapi import Request
 from psycopg import Connection
 from psycopg_pool import ConnectionPool
 
+from backend.security import resolve_identity
+
 ROOT = Path(__file__).resolve().parents[1]
 DATABASE_DIR = ROOT / "database"
 load_dotenv(ROOT / ".env")
@@ -67,11 +69,34 @@ def run_seed_once(conn: Connection, filename: str, seed: Callable[[Connection], 
             seed(conn)
 
 
+def run_sql_seed_once(conn: Connection, filename: str, seed_path: Path) -> None:
+    run_seed_once(
+        conn,
+        filename,
+        lambda connection: execute_script(
+            connection, seed_path.read_text(encoding="utf-8")
+        ),
+    )
+
+
+@contextmanager
+def tenant_transaction(conn: Connection, tenant_id: str) -> Iterator[None]:
+    with conn.transaction():
+        conn.execute(
+            "SELECT set_config('app.tenant_id', %s, TRUE)",
+            (tenant_id,),
+        )
+        yield
+
+
 @contextmanager
 def connection_from_request(request: Request) -> Iterator[Connection]:
     pool: ConnectionPool = request.app.state.pool
     with pool.connection() as conn:
-        yield conn
+        identity = resolve_identity(request)
+        tenant_id = identity.tenant_id if identity else ""
+        with tenant_transaction(conn, tenant_id):
+            yield conn
 
 
 def get_connection(request: Request) -> Iterator[Connection]:

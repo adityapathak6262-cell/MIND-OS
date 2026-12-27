@@ -1,4 +1,5 @@
 import json
+import math
 import random
 import time
 from contextlib import asynccontextmanager
@@ -12,7 +13,16 @@ from fastapi.staticfiles import StaticFiles
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
-from backend.db import ROOT, create_pool, get_connection, initialize_database, run_seed_once
+from backend.db import (
+    DATABASE_DIR,
+    ROOT,
+    create_pool,
+    get_connection,
+    initialize_database,
+    run_seed_once,
+    run_sql_seed_once,
+    tenant_transaction,
+)
 from backend.engines import (
     ACADEMIC_YEAR,
     CATEGORIES,
@@ -30,6 +40,12 @@ from backend.engines import (
     record_teacher_review,
     seed_demo_evidence,
     update_belief,
+)
+from backend.security import (
+    ApiKeyIdentity,
+    RequestSecurityMiddleware,
+    load_settings,
+    require_roles,
 )
 
 DEMO_ROSTER = [
@@ -73,10 +89,10 @@ def _save_session(conn: Connection, session: dict[str, Any]) -> None:
     conn.execute(
         """
         INSERT INTO diagnostic_sessions (
-            id, student_id, student_name, question_id, concept_id, payload, created_at
+            id, tenant_id, student_id, student_name, question_id, concept_id, payload, created_at
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s)
-        ON CONFLICT (id) DO UPDATE SET
+        VALUES (%s, current_setting('app.tenant_id'), %s, %s, %s, %s, %s, %s)
+        ON CONFLICT (tenant_id, id) DO UPDATE SET
             student_id = EXCLUDED.student_id,
             student_name = EXCLUDED.student_name,
             question_id = EXCLUDED.question_id,
@@ -119,10 +135,10 @@ def _save_profile(conn: Connection, student_id: str, profile: dict[str, Any]) ->
     conn.execute(
         """
         INSERT INTO student_profiles (
-            student_id, name, class_level, target_subject, completed_sessions, payload
+            student_id, tenant_id, name, class_level, target_subject, completed_sessions, payload
         )
-        VALUES (%s, %s, %s, %s, %s, %s)
-        ON CONFLICT (student_id) DO UPDATE SET
+        VALUES (%s, current_setting('app.tenant_id'), %s, %s, %s, %s, %s)
+        ON CONFLICT (tenant_id, student_id) DO UPDATE SET
             name = EXCLUDED.name,
             class_level = EXCLUDED.class_level,
             target_subject = EXCLUDED.target_subject,
@@ -138,6 +154,41 @@ def _save_profile(conn: Connection, student_id: str, profile: dict[str, Any]) ->
             Jsonb(profile),
         ),
     )
+
+
+def _require_student_access(identity: ApiKeyIdentity, student_id: str) -> None:
+    if identity.role == "student" and identity.student_id != student_id:
+        raise HTTPException(403, "This API key can access only its assigned student.")
+
+
+def _require_session_access(identity: ApiKeyIdentity, session: dict[str, Any]) -> None:
+    _require_student_access(identity, session["student_id"])
+
+
+def _text_input(
+    body: dict[str, Any], field: str, *, required: bool = False, max_length: int = 4000
+) -> str:
+    value = body.get(field)
+    if value is None and not required:
+        return ""
+    if not isinstance(value, str):
+        raise HTTPException(422, f"{field} must be a string.")
+    if required and not value.strip():
+        raise HTTPException(422, f"{field} is required.")
+    if len(value) > max_length:
+        raise HTTPException(413, f"{field} exceeds the {max_length}-character limit.")
+    return value
+
+
+def _confidence_input(body: dict[str, Any]) -> float:
+    value = body.get("confidence", 3)
+    try:
+        confidence = float(value)
+    except (TypeError, ValueError):
+        raise HTTPException(422, "confidence must be a number from 0 to 5.")
+    if not math.isfinite(confidence) or not 0 <= confidence <= 5:
+        raise HTTPException(422, "confidence must be a number from 0 to 5.")
+    return confidence
 
 
 def _class_row(conn: Connection, check_id: str):
@@ -280,19 +331,44 @@ def _seed_python_demo_data(conn: Connection) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    app.state.settings = load_settings()
     pool = create_pool()
     try:
         pool.wait(timeout=10)
+        if not app.state.settings.demo_mode:
+            with pool.connection() as conn:
+                role = conn.execute(
+                    """
+                    SELECT rolsuper, rolbypassrls
+                    FROM pg_roles WHERE rolname = current_user
+                    """
+                ).fetchone()
+                if not role or role[0] or role[1]:
+                    raise RuntimeError(
+                        "Production DATABASE_URL must use a non-superuser role without BYPASSRLS."
+                    )
         initialize_database(pool)
         app.state.pool = pool
-        with pool.connection() as conn:
-            run_seed_once(conn, "python_demo_evidence_v1", _seed_python_demo_data)
+        if app.state.settings.demo_mode:
+            with pool.connection() as conn:
+                with tenant_transaction(conn, "demo"):
+                    run_sql_seed_once(
+                        conn,
+                        "demo_sql_v1",
+                        DATABASE_DIR / "seeds" / "demo_v1.sql",
+                    )
+                    run_seed_once(
+                        conn,
+                        "python_demo_evidence_v1",
+                        _seed_python_demo_data,
+                    )
         yield
     finally:
         pool.close()
 
 
 app = FastAPI(title="MIND-OS API", version="1.2.0", lifespan=lifespan)
+app.add_middleware(RequestSecurityMiddleware, max_request_bytes=32768, rate_limit=120)
 
 
 @app.exception_handler(HTTPException)
@@ -309,6 +385,23 @@ def health(conn: Connection = Depends(get_connection)):
         "curriculum_concepts_count": len(CONCEPT_GRAPH),
         "diagnostic_questions_count": len(DIAGNOSTIC_QUESTIONS),
         "timestamp": iso_now(),
+    }
+
+
+@app.get("/ready")
+def readiness(conn: Connection = Depends(get_connection)):
+    conn.execute("SELECT 1")
+    return {"status": "ready"}
+
+
+@app.get("/auth/me")
+def current_identity(identity: ApiKeyIdentity = Depends(require_roles("student", "teacher", "admin"))):
+    return {
+        "name": identity.name,
+        "tenant_id": identity.tenant_id,
+        "role": identity.role,
+        "student_id": identity.student_id,
+        "authentication": "api_key",
     }
 
 
@@ -377,11 +470,18 @@ def get_questions(concept_id: str | None = None, class_level: str | None = None,
 
 
 @app.post("/diagnostics/start")
-def start_diagnostic(body: dict[str, Any] = Body(...), conn: Connection = Depends(get_connection)):
-    student_id = body.get("student_id", "STD-101")
-    student_name = body.get("student_name", "Aarav Sharma")
+def start_diagnostic(
+    body: dict[str, Any] = Body(...),
+    identity: ApiKeyIdentity = Depends(require_roles("student", "teacher", "admin")),
+    conn: Connection = Depends(get_connection),
+):
+    student_id = identity.student_id if identity.role == "student" else _text_input(
+        body, "student_id", max_length=128
+    ) or "STD-101"
+    student_name = _text_input(body, "student_name", max_length=120) or "Aarav Sharma"
+    requested_question = _text_input(body, "question_id", max_length=128)
     question = next(
-        (item for item in DIAGNOSTIC_QUESTIONS if item["id"] == body.get("question_id")),
+        (item for item in DIAGNOSTIC_QUESTIONS if item["id"] == requested_question),
         DIAGNOSTIC_QUESTIONS[0],
     )
     session_id = f"SES-{int(time.time() * 1000)}-{random.randrange(1000)}"
@@ -403,19 +503,31 @@ def start_diagnostic(body: dict[str, Any] = Body(...), conn: Connection = Depend
 
 
 @app.post("/diagnostics/{session_id}/answer")
-def submit_answer(session_id: str, body: dict[str, Any] = Body(...), conn: Connection = Depends(get_connection)):
+def submit_answer(
+    session_id: str,
+    body: dict[str, Any] = Body(...),
+    identity: ApiKeyIdentity = Depends(require_roles("student", "teacher", "admin")),
+    conn: Connection = Depends(get_connection),
+):
     session = _get_session(conn, session_id)
     if not session:
         raise HTTPException(404, "Session not found")
-    answer = body.get("student_answer")
-    explanation = body.get("student_explanation", "")
+    _require_session_access(identity, session)
+    answer = _text_input(body, "student_answer", required=True, max_length=2000)
+    explanation = _text_input(body, "student_explanation", max_length=4000)
     steps = body.get("student_steps", [])
+    if (
+        not isinstance(steps, list)
+        or len(steps) > 20
+        or any(not isinstance(step, str) or len(step) > 500 for step in steps)
+    ):
+        raise HTTPException(422, "student_steps must be a list of at most 20 strings, each at most 500 characters.")
     result = execute_diagnosis(session["question"], answer, explanation, steps)
     session.update(
         student_answer=answer,
         student_explanation=explanation,
         student_steps=steps,
-        reported_confidence=body.get("confidence", 3),
+        reported_confidence=_confidence_input(body),
         initial_diagnosis={
             "primary_gap": result["primary_gap"],
             "candidate_gap": result["candidate_gap"],
@@ -442,10 +554,16 @@ def submit_answer(session_id: str, body: dict[str, Any] = Body(...), conn: Conne
 
 
 @app.post("/diagnostics/{session_id}/verify")
-def submit_verification(session_id: str, body: dict[str, Any] = Body(...), conn: Connection = Depends(get_connection)):
+def submit_verification(
+    session_id: str,
+    body: dict[str, Any] = Body(...),
+    identity: ApiKeyIdentity = Depends(require_roles("student", "teacher", "admin")),
+    conn: Connection = Depends(get_connection),
+):
     session = _get_session(conn, session_id)
     if not session or not session.get("initial_diagnosis"):
         raise HTTPException(404, "Session or initial diagnosis not found")
+    _require_session_access(identity, session)
     option = next(
         (
             item
@@ -494,13 +612,18 @@ def submit_verification(session_id: str, body: dict[str, Any] = Body(...), conn:
 
 
 @app.post("/interventions/recommend")
-def recommend_intervention(body: dict[str, Any] = Body(...), conn: Connection = Depends(get_connection)):
+def recommend_intervention(
+    body: dict[str, Any] = Body(...),
+    identity: ApiKeyIdentity = Depends(require_roles("student", "teacher", "admin")),
+    conn: Connection = Depends(get_connection),
+):
     session_id = body.get("session_id")
     gap = body.get("gap_type")
     concept_id = body.get("concept_id")
     if session_id:
         session = _get_session(conn, session_id)
         if session:
+            _require_session_access(identity, session)
             diagnosis = session.get("verified_diagnosis") or session.get("initial_diagnosis") or {}
             gap = diagnosis.get("primary_gap", "C4")
             concept_id = session["concept_id"]
@@ -511,11 +634,16 @@ def recommend_intervention(body: dict[str, Any] = Body(...), conn: Connection = 
 
 
 @app.post("/reassessments/start")
-def start_reassessment(body: dict[str, Any] = Body(...), conn: Connection = Depends(get_connection)):
+def start_reassessment(
+    body: dict[str, Any] = Body(...),
+    identity: ApiKeyIdentity = Depends(require_roles("student", "teacher", "admin")),
+    conn: Connection = Depends(get_connection),
+):
     session_id = body.get("session_id")
     session = _get_session(conn, session_id)
     if not session:
         raise HTTPException(404, "Session not found")
+    _require_session_access(identity, session)
     return {
         "session_id": session_id,
         "concept_id": session["concept_id"],
@@ -524,12 +652,18 @@ def start_reassessment(body: dict[str, Any] = Body(...), conn: Connection = Depe
 
 
 @app.post("/reassessments/{session_id}/submit")
-def submit_reassessment(session_id: str, body: dict[str, Any] = Body(...), conn: Connection = Depends(get_connection)):
+def submit_reassessment(
+    session_id: str,
+    body: dict[str, Any] = Body(...),
+    identity: ApiKeyIdentity = Depends(require_roles("student", "teacher", "admin")),
+    conn: Connection = Depends(get_connection),
+):
     session = _get_session(conn, session_id)
     if not session:
         raise HTTPException(404, "Session not found")
+    _require_session_access(identity, session)
     reassessment = session["question"]["reassessment_question"]
-    student_answer = body.get("student_answer", "")
+    student_answer = _text_input(body, "student_answer", max_length=2000)
     expected = reassessment["expected_answer"].lower().strip()
     actual = student_answer.lower().strip()
     correct = expected in actual
@@ -563,7 +697,12 @@ def submit_reassessment(session_id: str, body: dict[str, Any] = Body(...), conn:
 
 
 @app.get("/students/{student_id}/progress")
-def get_student_progress(student_id: str, conn: Connection = Depends(get_connection)):
+def get_student_progress(
+    student_id: str,
+    identity: ApiKeyIdentity = Depends(require_roles("student", "teacher", "admin")),
+    conn: Connection = Depends(get_connection),
+):
+    _require_student_access(identity, student_id)
     profile = _get_profile(conn, student_id) or {
         "id": student_id,
         "name": "Student",
@@ -619,7 +758,7 @@ def get_data_quality_report():
     return _read_report("data/processed/data_quality_report.json", "Data quality report is unavailable.")
 
 
-@app.get("/teacher/analytics")
+@app.get("/teacher/analytics", dependencies=[Depends(require_roles("teacher", "admin"))])
 def get_teacher_analytics(conn: Connection = Depends(get_connection)):
     rows = conn.execute("SELECT payload FROM diagnostic_sessions ORDER BY created_at").fetchall()
     sessions = [row[0] for row in rows]
@@ -661,15 +800,15 @@ def get_teacher_analytics(conn: Connection = Depends(get_connection)):
     }
 
 
-@app.post("/teacher/review")
+@app.post("/teacher/review", dependencies=[Depends(require_roles("teacher", "admin"))])
 def submit_teacher_review(body: dict[str, Any] = Body(...), conn: Connection = Depends(get_connection)):
-    session_id = body.get("session_id")
+    session_id = _text_input(body, "session_id", required=True, max_length=128)
     session = _get_session(conn, session_id)
     if not session:
         raise HTTPException(404, "Session not found")
     session["teacher_reviewed"] = True
-    session["teacher_note"] = body.get("teacher_notes")
-    gap = body.get("teacher_confirmed_gap")
+    session["teacher_note"] = _text_input(body, "teacher_notes", max_length=2000) or None
+    gap = _text_input(body, "teacher_confirmed_gap", max_length=32)
     if gap and session.get("verified_diagnosis"):
         session["verified_diagnosis"]["primary_gap"] = gap
         session["verified_diagnosis"]["verification_status"] = "SUFFICIENTLY_SUPPORTED"
@@ -677,7 +816,7 @@ def submit_teacher_review(body: dict[str, Any] = Body(...), conn: Connection = D
     return {"success": True, "session_id": session_id, "reviewed_at": iso_now()}
 
 
-@app.get("/class-checks")
+@app.get("/class-checks", dependencies=[Depends(require_roles("teacher", "admin"))])
 def get_class_checks(conn: Connection = Depends(get_connection)):
     rows = conn.execute(
         """
@@ -689,13 +828,11 @@ def get_class_checks(conn: Connection = Depends(get_connection)):
     return {"checks": [_check_response(conn, row) for row in rows]}
 
 
-@app.post("/class-checks")
+@app.post("/class-checks", dependencies=[Depends(require_roles("teacher", "admin"))])
 def create_class_check(body: dict[str, Any] = Body(...), conn: Connection = Depends(get_connection)):
-    title = body.get("title")
-    concept_id = body.get("concept_id")
-    question_id = body.get("question_id")
-    if not title or not concept_id or not question_id:
-        raise HTTPException(400, "title, concept_id, and question_id are required")
+    title = _text_input(body, "title", required=True, max_length=200)
+    concept_id = _text_input(body, "concept_id", required=True, max_length=128)
+    question_id = _text_input(body, "question_id", required=True, max_length=128)
     created = iso_now()
     check_id = f"CHK-{int(time.time() * 1000)}"
     check = {
@@ -714,10 +851,10 @@ def create_class_check(body: dict[str, Any] = Body(...), conn: Connection = Depe
     conn.execute(
         """
         INSERT INTO class_checks (
-            id, question_id, is_reteach, created_at, payload,
+            id, tenant_id, question_id, is_reteach, created_at, payload,
             code, title, class_level, subject, chapter, concept_id, status
         )
-        VALUES (%s, %s, FALSE, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, current_setting('app.tenant_id'), %s, FALSE, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """,
         (
             check_id,
@@ -736,7 +873,7 @@ def create_class_check(body: dict[str, Any] = Body(...), conn: Connection = Depe
     return {"check": {**check, "question": question_by_id(question_id), "submissions_count": 0, "total_roster_count": len(DEMO_ROSTER)}}
 
 
-@app.get("/class-checks/{check_id}")
+@app.get("/class-checks/{check_id}", dependencies=[Depends(require_roles("teacher", "admin"))])
 def get_class_check(check_id: str, conn: Connection = Depends(get_connection)):
     row = _class_row(conn, check_id)
     if not row:
@@ -744,7 +881,7 @@ def get_class_check(check_id: str, conn: Connection = Depends(get_connection)):
     return {"check": _check_response(conn, row)}
 
 
-@app.get("/class-checks/{check_id}/roster")
+@app.get("/class-checks/{check_id}/roster", dependencies=[Depends(require_roles("teacher", "admin"))])
 def get_class_check_roster(check_id: str, conn: Connection = Depends(get_connection)):
     if not _class_row(conn, check_id):
         raise HTTPException(404, "Class check not found")
@@ -780,27 +917,32 @@ def analyze_quiz_response(question: dict[str, Any], answer: str, explanation: st
 
 
 @app.post("/class-checks/{check_id}/submit")
-def submit_class_check(check_id: str, body: dict[str, Any] = Body(...), conn: Connection = Depends(get_connection)):
+def submit_class_check(
+    check_id: str,
+    body: dict[str, Any] = Body(...),
+    identity: ApiKeyIdentity = Depends(require_roles("student", "teacher", "admin")),
+    conn: Connection = Depends(get_connection),
+):
     row = _class_row(conn, check_id)
     if not row:
         raise HTTPException(404, "Class check not found")
-    answer = body.get("student_answer")
-    if not isinstance(answer, str) or not answer.strip():
-        raise HTTPException(400, "Answer is required")
+    answer = _text_input(body, "student_answer", required=True, max_length=2000)
     check = _check_data(row)
     question = question_by_id(check["question_id"])
-    signal = analyze_quiz_response(question, answer, body.get("student_explanation", ""))
+    explanation = _text_input(body, "student_explanation", max_length=4000).strip()
+    signal = analyze_quiz_response(question, answer, explanation)
     submitted_at = iso_now()
     submission_id = f"SUB-{int(time.time() * 1000)}-{random.randrange(100)}"
-    student_id = body.get("student_id") or f"STD-{int(time.time() * 1000)}"
+    student_id = _text_input(body, "student_id", max_length=128) or f"STD-{int(time.time() * 1000)}"
+    _require_student_access(identity, student_id)
     submission = {
         "id": submission_id,
         "check_id": check_id,
         "student_id": student_id,
-        "student_name": body.get("student_name") or "Student",
+        "student_name": _text_input(body, "student_name", max_length=120) or "Student",
         "student_answer": answer.strip(),
-        "student_explanation": (body.get("student_explanation") or "").strip(),
-        "confidence": float(body.get("confidence") or 3),
+        "student_explanation": explanation,
+        "confidence": _confidence_input(body),
         "submitted_at": submitted_at,
         "is_understood": signal["is_understood"],
         "detected_signal": signal,
@@ -808,12 +950,12 @@ def submit_class_check(check_id: str, body: dict[str, Any] = Body(...), conn: Co
     conn.execute(
         """
         INSERT INTO class_submissions (
-            id, check_id, student_id, submitted_at, payload, student_name,
+            id, tenant_id, check_id, student_id, submitted_at, payload, student_name,
             student_answer, student_explanation, confidence, is_understood,
             teacher_reviewed, teacher_note
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-        ON CONFLICT (check_id, student_id) DO UPDATE
+        VALUES (%s, current_setting('app.tenant_id'), %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        ON CONFLICT (tenant_id, check_id, student_id) DO UPDATE
         SET id = EXCLUDED.id,
             submitted_at = EXCLUDED.submitted_at,
             payload = EXCLUDED.payload,
@@ -870,7 +1012,7 @@ def submit_class_check(check_id: str, body: dict[str, Any] = Body(...), conn: Co
     }
 
 
-@app.get("/class-checks/{check_id}/results")
+@app.get("/class-checks/{check_id}/results", dependencies=[Depends(require_roles("teacher", "admin"))])
 def get_class_check_results(check_id: str, conn: Connection = Depends(get_connection)):
     row = _class_row(conn, check_id)
     if not row:
@@ -952,7 +1094,7 @@ def get_class_check_results(check_id: str, conn: Connection = Depends(get_connec
     }
 
 
-@app.post("/class-checks/{check_id}/review")
+@app.post("/class-checks/{check_id}/review", dependencies=[Depends(require_roles("teacher", "admin"))])
 def review_class_check(check_id: str, body: dict[str, Any] = Body(...), conn: Connection = Depends(get_connection)):
     row = conn.execute(
         "SELECT id, payload FROM class_submissions WHERE check_id = %s AND id = %s",
@@ -965,7 +1107,7 @@ def review_class_check(check_id: str, body: dict[str, Any] = Body(...), conn: Co
     submission = dict(row[1])
     submission["teacher_reviewed"] = bool(body.get("teacher_reviewed", True))
     if "teacher_note" in body:
-        submission["teacher_note"] = str(body["teacher_note"]).strip()
+        submission["teacher_note"] = _text_input(body, "teacher_note", max_length=2000).strip()
     conn.execute(
         """
         UPDATE class_submissions
@@ -994,7 +1136,7 @@ def review_class_check(check_id: str, body: dict[str, Any] = Body(...), conn: Co
     return {"success": True, "submission": submission}
 
 
-@app.post("/class-checks/{check_id}/reteach-check")
+@app.post("/class-checks/{check_id}/reteach-check", dependencies=[Depends(require_roles("teacher", "admin"))])
 def create_reteach_check(check_id: str, conn: Connection = Depends(get_connection)):
     parent_row = _class_row(conn, check_id)
     if not parent_row:
@@ -1022,11 +1164,11 @@ def create_reteach_check(check_id: str, conn: Connection = Depends(get_connectio
     conn.execute(
         """
         INSERT INTO class_checks (
-            id, parent_check_id, question_id, is_reteach, created_at, payload,
+            id, tenant_id, parent_check_id, question_id, is_reteach, created_at, payload,
             code, title, class_level, subject, chapter, concept_id, status
         )
-        VALUES (%s, %s, %s, TRUE, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-        ON CONFLICT (id) DO NOTHING
+        VALUES (%s, current_setting('app.tenant_id'), %s, %s, TRUE, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        ON CONFLICT (tenant_id, id) DO NOTHING
         """,
         (
             reteach_id,
@@ -1047,7 +1189,7 @@ def create_reteach_check(check_id: str, conn: Connection = Depends(get_connectio
     return {"reteach_check": _check_response(conn, row)}
 
 
-@app.get("/class-checks/{check_id}/comparison")
+@app.get("/class-checks/{check_id}/comparison", dependencies=[Depends(require_roles("teacher", "admin"))])
 def get_class_check_comparison(check_id: str, conn: Connection = Depends(get_connection)):
     current_row = _class_row(conn, check_id)
     if not current_row:
@@ -1140,7 +1282,13 @@ def get_cbse10_curriculum():
 
 
 @app.get("/api/evidence/student/{student_id}/concept/{concept_id}")
-def get_student_evidence(student_id: str, concept_id: str, conn: Connection = Depends(get_connection)):
+def get_student_evidence(
+    student_id: str,
+    concept_id: str,
+    identity: ApiKeyIdentity = Depends(require_roles("student", "teacher", "admin")),
+    conn: Connection = Depends(get_connection),
+):
+    _require_student_access(identity, student_id)
     concept = next((item for item in CONCEPT_GRAPH if item["id"] == concept_id), None)
     return {
         "evidence": evaluate_student_evidence(
@@ -1156,7 +1304,10 @@ def get_student_evidence(student_id: str, concept_id: str, conn: Connection = De
     }
 
 
-@app.get("/api/evidence/concept/{concept_id}/class")
+@app.get(
+    "/api/evidence/concept/{concept_id}/class",
+    dependencies=[Depends(require_roles("teacher", "admin"))],
+)
 def get_class_evidence(concept_id: str, conn: Connection = Depends(get_connection)):
     concept = next((item for item in CONCEPT_GRAPH if item["id"] == concept_id), None)
     rows = conn.execute(
@@ -1206,16 +1357,29 @@ def get_class_evidence(concept_id: str, conn: Connection = Depends(get_connectio
 
 
 @app.post("/api/evidence/attempt")
-def post_evidence_attempt(body: dict[str, Any] = Body(...), conn: Connection = Depends(get_connection)):
-    for key in ("student_id", "concept_id", "question_id", "student_answer"):
-        if not body.get(key):
-            raise HTTPException(400, "student_id, concept_id, question_id, and student_answer are required")
-    concept_id = body["concept_id"]
+def post_evidence_attempt(
+    body: dict[str, Any] = Body(...),
+    identity: ApiKeyIdentity = Depends(require_roles("student", "teacher", "admin")),
+    conn: Connection = Depends(get_connection),
+):
+    student_id = _text_input(body, "student_id", required=True, max_length=128)
+    concept_id = _text_input(body, "concept_id", required=True, max_length=128)
+    question_id = _text_input(body, "question_id", required=True, max_length=128)
+    student_answer = _text_input(body, "student_answer", required=True, max_length=2000)
+    _require_student_access(identity, student_id)
     concept = next((item for item in CONCEPT_GRAPH if item["id"] == concept_id), None)
-    question = question_by_id(body["question_id"])
+    question = question_by_id(question_id)
+    written_explanation = _text_input(body, "written_explanation", max_length=4000)
+    working_steps = body.get("working_steps")
+    if working_steps is not None and (
+        not isinstance(working_steps, list)
+        or len(working_steps) > 20
+        or any(not isinstance(step, str) or len(step) > 500 for step in working_steps)
+    ):
+        raise HTTPException(422, "working_steps must be a list of at most 20 strings, each at most 500 characters.")
     attempt = {
-        "student_id": body["student_id"],
-        "student_name": body.get("student_name") or "Student",
+        "student_id": student_id,
+        "student_name": _text_input(body, "student_name", max_length=120) or "Student",
         "check_id": body.get("check_id") or "CHK-LIVE",
         "academic_year": ACADEMIC_YEAR,
         "subject": concept.get("subject", "Mathematics") if concept else "Mathematics",
@@ -1223,14 +1387,14 @@ def post_evidence_attempt(body: dict[str, Any] = Body(...), conn: Connection = D
         "chapter": concept.get("chapter", "General") if concept else "General",
         "concept_id": concept_id,
         "learning_outcome": concept.get("learning_outcome", "Solve topic problems") if concept else "Solve topic problems",
-        "question_id": body["question_id"],
+        "question_id": question_id,
         "question_type": body.get("question_type") or "diagnostic_initial",
         "question_version": "v1.0",
-        "student_answer": str(body["student_answer"]).strip(),
+        "student_answer": student_answer.strip(),
         "selected_option": body.get("selected_option"),
-        "written_explanation": str(body["written_explanation"]).strip() if body.get("written_explanation") else None,
-        "working_steps": body.get("working_steps") if isinstance(body.get("working_steps"), list) else None,
-        "confidence": float(body["confidence"]) if body.get("confidence") is not None else None,
+        "written_explanation": written_explanation.strip() or None,
+        "working_steps": working_steps,
+        "confidence": _confidence_input(body) if body.get("confidence") is not None else None,
         "attempt_timestamp": iso_now(),
         "attempt_type": body.get("attempt_type") or "first_attempt",
     }
@@ -1248,19 +1412,21 @@ def post_evidence_attempt(body: dict[str, Any] = Body(...), conn: Connection = D
     return {"success": True, "record": record, "evidence": evidence}
 
 
-@app.post("/api/evidence/teacher-review")
+@app.post("/api/evidence/teacher-review", dependencies=[Depends(require_roles("teacher", "admin"))])
 def post_evidence_teacher_review(body: dict[str, Any] = Body(...), conn: Connection = Depends(get_connection)):
-    if not body.get("student_id") or not body.get("concept_id") or not body.get("decision"):
-        raise HTTPException(400, "student_id, concept_id, and decision are required")
-    student_id, concept_id = body["student_id"], body["concept_id"]
+    student_id = _text_input(body, "student_id", required=True, max_length=128)
+    concept_id = _text_input(body, "concept_id", required=True, max_length=128)
+    decision = _text_input(body, "decision", required=True, max_length=32)
+    if decision not in {"confirmed", "corrected", "deferred", "dismissed"}:
+        raise HTTPException(422, "decision must be confirmed, corrected, deferred, or dismissed.")
     record_teacher_review(
         conn,
         student_id,
         concept_id,
-        body["decision"],
-        body.get("teacher_notes") or "",
-        body.get("confirmed_lg_id"),
-        body.get("corrected_lg_id"),
+        decision,
+        _text_input(body, "teacher_notes", max_length=2000),
+        _text_input(body, "confirmed_lg_id", max_length=32) or None,
+        _text_input(body, "corrected_lg_id", max_length=32) or None,
     )
     concept = next((item for item in CONCEPT_GRAPH if item["id"] == concept_id), None)
     return {
@@ -1279,10 +1445,64 @@ def post_evidence_teacher_review(body: dict[str, Any] = Body(...), conn: Connect
 
 
 @app.post("/api/evidence/reset-demo")
-def reset_demo_evidence(conn: Connection = Depends(get_connection)):
+def reset_demo_evidence(
+    identity: ApiKeyIdentity = Depends(require_roles("admin")),
+    conn: Connection = Depends(get_connection),
+):
+    if not conn.execute("SELECT current_setting('app.tenant_id')").fetchone()[0] == "demo":
+        raise HTTPException(403, "Demo reset is available only in the isolated demo tenant.")
     conn.execute("DELETE FROM student_attempts")
     seed_demo_evidence(conn)
     return {"success": True, "message": "Longitudinal demo evidence reset to baseline seed state."}
+
+
+@app.get("/api/privacy/student/{student_id}/export")
+def export_student_data(
+    student_id: str,
+    identity: ApiKeyIdentity = Depends(require_roles("student", "teacher", "admin")),
+    conn: Connection = Depends(get_connection),
+):
+    _require_student_access(identity, student_id)
+    sessions = conn.execute(
+        "SELECT payload FROM diagnostic_sessions WHERE student_id = %s ORDER BY created_at",
+        (student_id,),
+    ).fetchall()
+    profile = _get_profile(conn, student_id)
+    attempts = conn.execute(
+        """
+        SELECT payload FROM student_attempts
+        WHERE student_id = %s ORDER BY attempt_timestamp, id
+        """,
+        (student_id,),
+    ).fetchall()
+    submissions = conn.execute(
+        """
+        SELECT payload FROM class_submissions
+        WHERE student_id = %s ORDER BY submitted_at, id
+        """,
+        (student_id,),
+    ).fetchall()
+    return {
+        "student_id": student_id,
+        "profile": profile,
+        "diagnostic_sessions": [row[0] for row in sessions],
+        "attempts": [row[0] for row in attempts],
+        "class_submissions": [row[0] for row in submissions],
+    }
+
+
+@app.delete("/api/privacy/student/{student_id}")
+def delete_student_data(
+    student_id: str,
+    identity: ApiKeyIdentity = Depends(require_roles("student", "teacher", "admin")),
+    conn: Connection = Depends(get_connection),
+):
+    _require_student_access(identity, student_id)
+    conn.execute("DELETE FROM class_submissions WHERE student_id = %s", (student_id,))
+    conn.execute("DELETE FROM student_attempts WHERE student_id = %s", (student_id,))
+    conn.execute("DELETE FROM diagnostic_sessions WHERE student_id = %s", (student_id,))
+    conn.execute("DELETE FROM student_profiles WHERE student_id = %s", (student_id,))
+    return {"success": True, "student_id": student_id, "deleted": True}
 
 
 dist = ROOT / "dist"
